@@ -1419,8 +1419,51 @@ func TestTheFakeRecordsJobsWithoutRunningThem(t *testing.T) {
 	fake.AssertBatched(func(batch queue.Batched) bool {
 		return batch.Name == "Import" && batch.Queue == "imports" && len(batch.Jobs) == 1 && batch.Jobs[0] == noteJob{Key: key, Note: "batched"}
 	})
+	fake.AssertBatchedJob(func(job noteJob) bool {
+		return job.Note == "batched"
+	})
+	fake.AssertBatchedJobTimes[noteJob](1)
 	if got := noted(key); len(got) != 0 {
 		t.Errorf("faked jobs ran: %q", got)
+	}
+}
+
+func TestAssertBatchedJobIncludesJobsInsideBatchChains(t *testing.T) {
+	client := syncClient(t)
+	fake := queuetest.New(client)
+	ctx := client.Context()
+
+	if _, err := queue.Dispatch(ctx, noteJob{Note: "pushed"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := queue.NewChain(noteJob{Note: "chain-head"}, queue.NewBatch(noteJob{Note: "later-batch"})).Dispatch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := queue.NewBatch(
+		queue.NewChain(noteJob{Note: "pending"}, noteJob{Note: "complete"}),
+		noteJob{Note: "failed"},
+	).Dispatch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := queue.NewChain(queue.NewBatch(noteJob{Note: "leading-batch"})).Dispatch(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	fake.AssertBatchedJob[noteJob]()
+	fake.AssertBatchedJobTimes[noteJob](4)
+	fake.AssertBatchedJobTimes[numberJob](0)
+	fake.AssertBatchedJob(func(job noteJob) bool { return job.Note == "complete" })
+	fake.AssertBatchedJob(func(job noteJob) bool { return job.Note == "leading-batch" })
+
+	got := fake.BatchedJobs[noteJob]()
+	wantNotes := []string{"pending", "complete", "failed", "leading-batch"}
+	if len(got) != len(wantNotes) {
+		t.Fatalf("BatchedJobs returned %+v, want %d jobs", got, len(wantNotes))
+	}
+	for i, want := range wantNotes {
+		if got[i].Note != want {
+			t.Errorf("BatchedJobs[%d].Note = %q, want %q", i, got[i].Note, want)
+		}
 	}
 }
 
