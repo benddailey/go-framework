@@ -13,7 +13,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,6 +21,7 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	goredis "github.com/redis/go-redis/v9"
 
 	"go.laravel.com/config"
@@ -533,13 +533,7 @@ func TestClusteredNodesSkipMessagesTheyCantRead(t *testing.T) {
 		"A message on the Redis channel `" + channel + "` is for the unknown application `elsewhere`, so it was skipped.",
 	}
 	// Both servers skip both messages.
-	if diff := cmp.Diff(append(want, want...), failures, cmpSorted); diff != "" {
+	if diff := cmp.Diff(append(want, want...), failures, cmpopts.SortSlices(strings.Compare)); diff != "" {
 		t.Errorf("failures mismatch (-want +got):\n%s", diff)
 	}
 }
-
-var cmpSorted = cmp.Transformer("sort", func(s []string) []string {
-	sorted := append([]string(nil), s...)
-	slices.Sort(sorted)
-	return sorted
-})

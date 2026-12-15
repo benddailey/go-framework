@@ -70,12 +70,9 @@ func (a *app) shard(name string) *shard {
 // sequence numbers each socket ID, so no two connections of this process
 // share one. It starts at random, so two processes' socket IDs are as
 // unlikely to match as two random numbers would be.
-var sequence = func() *atomic.Uint64 {
-	var n atomic.Uint64
-	n.Store(rand.Uint64N(1_000_000_000))
+var sequence atomic.Uint64
 
-	return &n
-}()
+func init() { sequence.Store(rand.Uint64N(1_000_000_000)) }
 
 // newSocketID returns an ID in the digits.digits form that Pusher clients
 // send back in X-Socket-ID: a random number, then a sequence number.

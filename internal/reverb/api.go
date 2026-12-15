@@ -117,7 +117,7 @@ func (r *signedRequest) dispatch(w http.ResponseWriter, e envelope) bool {
 		return true
 	}
 	e.App = r.app.settings.ID
-	if err := c.publish(r.r.Context(), e); err != nil {
+	if _, err := c.publish(r.r.Context(), e); err != nil {
 		unavailable(w)
 		return false
 	}
@@ -265,17 +265,22 @@ func batchEvents(w http.ResponseWriter, r *signedRequest) {
 	for i, item := range items {
 		channel, _ := stringValue(item.Channel)
 		socket, _ := stringValue(item.SocketID)
-		channels := []string{channel}
-		if !r.dispatch(w, envelope{Type: "event", Event: item.Name, Data: item.Data, Channels: channels, Except: socket}) {
+		info, wanted := stringValue(item.Info)
+		answered = answered || wanted
+		if r.app.cluster == nil {
+			name, _ := stringValue(item.Name)
+			channels := []string{channel}
+			r.app.publish(name, item.Name, item.Data, channels, socket)
+			if wanted {
+				results[i] = r.app.info(channels, parseInfo(info))[0]
+			}
+			continue
+		}
+		if !r.dispatch(w, envelope{Type: "event", Event: item.Name, Data: item.Data, Channels: []string{channel}, Except: socket}) {
 			return
 		}
-		if info, ok := stringValue(item.Info); ok {
-			answered = true
-			if r.app.cluster == nil {
-				results[i] = r.app.info(channels, parseInfo(info))[0]
-			} else {
-				asked = append(asked, channel)
-			}
+		if wanted {
+			asked = append(asked, channel)
 		}
 	}
 

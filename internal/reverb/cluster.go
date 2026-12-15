@@ -214,17 +214,17 @@ func (c *cluster) handle(payload string) {
 	e.deliver(a)
 }
 
-// publish publishes e to every node and waits for Redis to take it. When the
-// connection drops before Redis answers, go-redis publishes it again, so an
-// event may reach subscribers twice, as it may when the application's
-// broadcast job retries.
-func (c *cluster) publish(ctx context.Context, e envelope) error {
+// publish publishes e to every node, waits for Redis to take it, and
+// returns how many nodes it reached. When the connection drops before Redis
+// answers, go-redis publishes it again, so an event may reach subscribers
+// twice, as it may when the application's broadcast job retries.
+func (c *cluster) publish(ctx context.Context, e envelope) (int64, error) {
 	message, err := json.Marshal(e)
 	if err != nil {
-		return err
+		return 0, err
 	}
 
-	return c.client.Publish(ctx, c.channel, message).Err()
+	return c.client.Publish(ctx, c.channel, message).Result()
 }
 
 // post queues e to be published on the Redis channel to, for a goroutine
@@ -256,14 +256,10 @@ func (c *cluster) publishQueued() {
 		case m := <-c.queue:
 			publish(m)
 		case <-c.closing:
-			for {
-				select {
-				case m := <-c.queue:
-					publish(m)
-				default:
-					return
-				}
+			for len(c.queue) > 0 {
+				publish(<-c.queue)
 			}
+			return
 		}
 	}
 }
@@ -286,13 +282,8 @@ func (c *cluster) gather(ctx context.Context, a *app, q query) ([]answer, error)
 		c.mu.Unlock()
 	}()
 
-	message, err := json.Marshal(envelope{Type: "query", App: a.settings.ID, Key: key, Node: c.node, Query: q})
-	if err != nil {
-		return nil, err
-	}
-	// Redis answers with how many nodes received the query, which is how
-	// many answers to wait for.
-	reached, err := c.client.Publish(ctx, c.channel, message).Result()
+	// As many nodes answer as the query reached.
+	reached, err := c.publish(ctx, envelope{Type: "query", App: a.settings.ID, Key: key, Node: c.node, Query: q})
 	if err != nil {
 		return nil, err
 	}
@@ -447,7 +438,7 @@ func (a *app) answer(q query) answer {
 		return answer{Connections: a.subscribed.Load()}
 	}
 	var states []channelState
-	describe := func(ch *channel) {
+	add := func(ch *channel) {
 		if !ch.empty() {
 			states = append(states, ch.state(q))
 		}
@@ -455,12 +446,12 @@ func (a *app) answer(q query) answer {
 	if len(q.Names) == 0 {
 		a.forEach(func(ch *channel) {
 			if strings.HasPrefix(ch.name, q.Prefix) {
-				describe(ch)
+				add(ch)
 			}
 		})
 	}
 	for _, name := range q.Names {
-		a.with(name, describe)
+		a.with(name, add)
 	}
 
 	return answer{Channels: states}
@@ -550,12 +541,12 @@ func earliest(members []memberState, me memberState) bool {
 // channel. Socket IDs are unique across nodes, so the sum counts each
 // connection once.
 func total(answers []answer) int64 {
-	var total int64
+	var n int64
 	for _, a := range answers {
-		total += a.Connections
+		n += a.Connections
 	}
 
-	return total
+	return n
 }
 
 // info returns the details of each named channel, as app.info does.
